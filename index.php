@@ -2703,6 +2703,7 @@ require_once('k.phar');
     <script src="./assets/js/darkmode.js"></script>
     <script src="./assets/js/jquery-3.7.1.min.js"></script>
     <script src="./modules/file_manager.js"></script>
+    <script src="./modules/new_commissions_mode.js"></script>
 </body>
 
 </html>
