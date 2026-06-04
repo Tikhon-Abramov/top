@@ -1,0 +1,34 @@
+{
+    "index.php":
+        {
+            "getregions": "api.php?q=get_regions&user=${userKey}",
+            "table": "api.php?q=table&user=${userKey}&region=${region}",
+            "getinfo": "api.php?q=getinfo&inn=${inn}&user=<?= $_SESSION['top-debts']['key'] ?>",
+            "getaction": "api.php?q=getaction&inn=${inn}",
+            "savechanges": "api.php?q=saveChanges&${urlParams.toString()}",
+            "employeesDownload": "empdownload.php?inn=${inn}&user=${userKey}"
+        },
+    "mo.php":
+        {
+            "getregions": "api.php?q=mo_get_regions&user=${userKey}",
+            "table": "api.php?q=table&user=${userKey}&region=${region}",
+            "getinfo": "api.php?q=getinfo&inn=${inn}&user=<?= $_SESSION['top-debts']['key'] ?>",
+            "getaction": "api.php?q=getaction&inn=${inn}",
+            "savechanges": "api.php?q=saveChanges&${urlParams.toString()}",
+            "moEmployeesDownload": "mo_empdownload.php?inn=${inn}&user=${userKey}",
+            "downloadAllEmployeesMo": "mo_downloadallemps.php?inn=${innList}&user=${userKey}",
+            "downloadAllOrgsMO": "mo_downloadallorgs.php?oktmo=${oktmo}&user=${userKey}"
+        },
+    "downloadmo.js": "downloadmo.php?user=${userKey}",
+    "downloadregion.js": "download.php?user=${userKey}",
+    "feedback_manage.js": {
+        "solveticket": "api.php?q=solveticket&apikey=${userKey}&ticket=${ticketId}",
+        "closeticket": "api.php?q=closeticket&apikey=${userKey}&ticket=${ticketId}",
+        "wipticket": "api.php?q=wipticket&apikey=${userKey}&ticket=${ticketId}"
+    },
+    "file_manager.js": {
+        "fm_upload": "fm_upload.php",
+        "fm_filelist": "fm_filelist.php?inn=${inn}",
+        "fm_delete": "fm_delete.php?id=${fileId}"
+    }
+}

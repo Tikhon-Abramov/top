@@ -1,0 +1,7 @@
+[27-Mar-2026 06:25:54 UTC] PHP Fatal error:  Allowed memory size of 268435456 bytes exhausted (tried to allocate 39831398 bytes) in C:\Apache24\htdocs\top\SimpleXLSXGen.php on line 947
+Stack trace:
+#0 C:\Apache24\htdocs\top\SimpleXLSXGen.php(947): implode('\r\n', Array)
+#1 C:\Apache24\htdocs\top\SimpleXLSXGen.php(345): Shuchkin\SimpleXLSXGen->_sheetToXML(0, '<?xml version="...')
+#2 C:\Apache24\htdocs\top\SimpleXLSXGen.php(252): Shuchkin\SimpleXLSXGen->_write(Resource id #4)
+#3 C:\Apache24\htdocs\top\download_api\download.php(463): Shuchkin\SimpleXLSXGen->saveAs('C:\\Apache24\\htd...')
+#4 {main}

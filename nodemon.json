@@ -1,0 +1,6 @@
+{
+  "events": {
+    "restart": "npm run build:css"
+  },
+  "ext": "js,html,ejs,php"
+}

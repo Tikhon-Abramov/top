@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="stylesheet" href="../assets/css/compiled.css?v=1">
+    <script src="../assets/js/toasts.js"></script>
+    <title>Архив</title>
+</head>
+
+<body class="bg-gray-100 h-screen font-sans">
+    <div class="container mx-auto mt-10 p-5">
+        <h1 class="text-3xl mb-5">Все доступные для просмотра архивы</h1>
+        <div id="fileList" class="grid gap-4">
+            <!-- JS will populate this with cards -->
+        </div>
+    </div>
+    <script>
+        function parseFileName(filename) {
+            const [domain, created, objs, quarterYear] = filename.split('_');
+            const numberOfObjects = objs.replace('objs', '');
+            const [quarter, year] = quarterYear.split('.json')[0].split('Y');
+
+            return {
+                domain,
+                created: created.replace('created', ''),
+                numberOfObjects,
+                quarter: quarter.replace('Q', ''),
+                year
+            };
+        }
+
+        fetch('api.php?q=get-json-files')
+            .then(response => response.json())
+            .then(files => {
+                const fileList = document.getElementById('fileList');
+                files.forEach(file => {
+                    const parsedInfo = parseFileName(file.name);
+                    const card = document.createElement('div');
+                    card.classList.add('bg-white', 'p-5', 'shadow-md', 'mb-4');
+                    card.innerHTML = `
+                <h2 class="text-xl font-bold">Q${parsedInfo.quarter} ${parsedInfo.year}</h2>
+                <p>Дата создания: ${parsedInfo.created}</p>
+                <p>Сервер: ${parsedInfo.domain}</p>
+                <p>Количество записей: ${parsedInfo.numberOfObjects}</p>
+                <p>Размер JSON: ${(file.size / 1048576).toFixed(2)} MB</p>
+                ${file.numberOfFiles ? `<p>Прикреплено протоколов: ${file.numberOfFiles}</p>` : ''}
+                ${file.haveFolder ? `<p>Размер прикрепленных протоколов: ${(file.folderSize / 1048576).toFixed(2)} MB</p>` : ''}
+                
+            `;
+                    fileList.appendChild(card);
+                });
+            });
+
+
+    </script>
+</body>
+
+</html>
