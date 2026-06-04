@@ -6,19 +6,19 @@ require_once __DIR__ . '/k.phar';
 
 header('Content-Type: application/json; charset=utf-8');
 
-function newCommissionsRespond($data, $status = 200)
+function ncRespond($data, $status = 200)
 {
     http_response_code($status);
     echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     exit;
 }
 
-function newCommissionsFail($message, $status = 400, $extra = array())
+function ncFail($message, $status = 400, $extra = array())
 {
-    newCommissionsRespond(array_merge(array('status' => 'error', 'message' => $message), $extra), $status);
+    ncRespond(array_merge(array('status' => 'error', 'message' => $message), $extra), $status);
 }
 
-function req($key, $default = null)
+function ncReq($key, $default = null)
 {
     if (isset($_POST[$key])) {
         return $_POST[$key];
@@ -29,7 +29,7 @@ function req($key, $default = null)
     return $default;
 }
 
-function cleanString($value)
+function ncString($value)
 {
     if ($value === null || is_array($value)) {
         return null;
@@ -38,40 +38,53 @@ function cleanString($value)
     return $value === '' ? null : $value;
 }
 
-function cleanInn($value)
+function ncRegion($value)
+{
+    $value = ncString($value);
+    if ($value === null) {
+        return null;
+    }
+    if ($value === 'Выбор региона' || $value === 'null' || $value === 'undefined') {
+        return null;
+    }
+    return $value;
+}
+
+function ncInn($value)
 {
     $value = preg_replace('/\D+/', '', (string)$value);
     return $value === '' ? null : $value;
 }
 
-function cleanDecimal($value)
+function ncDecimal($value)
 {
     if ($value === null || $value === '' || is_array($value)) {
         return null;
     }
-    $value = str_replace(array(' ', ','), array('', '.'), trim((string)$value));
+    $value = str_replace(array("\xc2\xa0", ' ', ','), array('', '', '.'), trim((string)$value));
     return is_numeric($value) ? $value : null;
 }
 
-function cleanInt($value)
+function ncInt($value)
 {
     if ($value === null || $value === '' || is_array($value)) {
         return null;
     }
-    return (int)$value;
+    $value = trim((string)$value);
+    return preg_match('/^-?\d+$/', $value) ? (int)$value : null;
 }
 
-function cleanBool($value)
+function ncBool($value)
 {
-    if (is_array($value)) {
+    if (is_array($value) || $value === null || $value === '') {
         return 0;
     }
     return in_array((string)$value, array('1', 'true', 'on', 'yes', 'да'), true) ? 1 : 0;
 }
 
-function activePeriodId($db)
+function ncActivePeriodId($db)
 {
-    $period = cleanInt(req('period'));
+    $period = ncInt(ncReq('period'));
     if ($period) {
         return $period;
     }
@@ -79,49 +92,68 @@ function activePeriodId($db)
     return $active ? (int)$active : 0;
 }
 
-function currentUser($db)
+function ncCurrentUser($db)
 {
-    if (empty($_SESSION['user_id'])) {
-        newCommissionsFail('Сессия не найдена. Авторизуйтесь заново.', 401);
+    $user = null;
+
+    if (!empty($_SESSION['user_id'])) {
+        $user = $db->getRow('SELECT `id`, `username`, `isAdmin`, `region` FROM `users` WHERE `id` = ?i LIMIT 1', (int)$_SESSION['user_id']);
     }
 
-    $user = $db->getRow('SELECT `id`, `username`, `isAdmin`, `region` FROM `users` WHERE `id` = ?i LIMIT 1', (int)$_SESSION['user_id']);
     if (!$user) {
-        newCommissionsFail('Пользователь не найден.', 401);
+        $key = ncString(ncReq('user'));
+        if (!$key && !empty($_SESSION['top-debts']['key'])) {
+            $key = $_SESSION['top-debts']['key'];
+        }
+        if ($key) {
+            $user = $db->getRow('SELECT `id`, `username`, `isAdmin`, `region` FROM `users` WHERE `key` = ?s LIMIT 1', $key);
+        }
+    }
+
+    if (!$user && !empty($_SESSION['top-debts']['id'])) {
+        $user = $db->getRow('SELECT `id`, `username`, `isAdmin`, `region` FROM `users` WHERE `id` = ?i LIMIT 1', (int)$_SESSION['top-debts']['id']);
+    }
+
+    if (!$user) {
+        ncFail('Сессия не найдена. Авторизуйтесь заново.', 401);
     }
 
     return $user;
 }
 
-function selectedRegion($db, $user)
+function ncSelectedRegion($user)
 {
-    $region = cleanInt(req('region'));
     if ((int)$user['isAdmin'] === 1) {
-        return $region ?: null;
+        return ncRegion(ncReq('region'));
     }
-    return cleanInt($user['region']);
+    return ncRegion($user['region']);
 }
 
-function ensureCanUseInn($db, $user, $inn, $period, $region = null)
+function ncSameRegion($a, $b)
+{
+    return ltrim((string)$a, '0') === ltrim((string)$b, '0');
+}
+
+function ncEnsureCanUseInn($db, $user, $inn, $period, $region = null)
 {
     if ((int)$user['isAdmin'] === 1) {
         return true;
     }
 
-    $userRegion = cleanInt($user['region']);
-    $row = $db->getRow('SELECT `inn`, `region` FROM `new_meta` WHERE `inn` = ?s AND `period` = ?i LIMIT 1', $inn, $period);
-    if ($row && (int)$row['region'] !== $userRegion) {
-        newCommissionsFail('Нет доступа к записи другого региона.', 403);
+    $userRegion = ncRegion($user['region']);
+    $row = $db->getRow('SELECT `inn`, `region` FROM `new_meta` WHERE `inn` = ?s AND `period` = ?i LIMIT 1', $inn, (int)$period);
+    if ($row && !ncSameRegion($row['region'], $userRegion)) {
+        ncFail('Нет доступа к записи другого региона.', 403);
     }
 
-    if ($region !== null && (int)$region !== $userRegion) {
-        newCommissionsFail('Нельзя создать запись для другого региона.', 403);
+    if ($region !== null && !ncSameRegion($region, $userRegion)) {
+        ncFail('Нельзя создать запись для другого региона.', 403);
     }
 
     return true;
 }
 
-function logNewAction($db, $userId, $action, $inn, $period)
+function ncLogAction($db, $userId, $action, $inn, $period)
 {
     $db->query(
         'INSERT INTO `new_actions` (`date`, `user_id`, `action`, `inn`, `period`) VALUES (NOW(), ?i, ?s, ?s, ?i)',
@@ -132,10 +164,10 @@ function logNewAction($db, $userId, $action, $inn, $period)
     );
 }
 
-function formatSaldoRows($db, $inn, $period)
+function ncSaldoRows($db, $inn, $period)
 {
     $rows = $db->getAll(
-        'SELECT `sum_date`, `saldo`, `knsum` FROM `new_saldo` WHERE `inn` = ?s AND `period` = ?i ORDER BY `sum_date` ASC, `id` ASC LIMIT 7',
+        'SELECT `sum_date`, `saldo`, `knsum` FROM `new_saldo` WHERE `inn` = ?s AND `period` = ?i ORDER BY `sum_date` DESC, `id` DESC LIMIT 7',
         $inn,
         (int)$period
     );
@@ -151,10 +183,10 @@ function formatSaldoRows($db, $inn, $period)
     return $result;
 }
 
-function hydrateRow($db, $metaRow, $period)
+function ncHydrateRow($db, $metaRow, $period)
 {
     $inn = $metaRow['inn'];
-    $saldo = formatSaldoRows($db, $inn, $period);
+    $saldo = ncSaldoRows($db, $inn, $period);
     $commission = $db->getRow('SELECT * FROM `new_commissions` WHERE `inn` = ?s AND `period` = ?i ORDER BY `action_date` DESC, `id` DESC LIMIT 1', $inn, (int)$period);
     $event = $db->getRow('SELECT * FROM `new_events` WHERE `inn` = ?s AND `period` = ?i ORDER BY `action_date` DESC, `id` DESC LIMIT 1', $inn, (int)$period);
     $files = $db->getOne('SELECT COUNT(*) FROM `new_files` WHERE `inn` = ?s AND `period` = ?i', $inn, (int)$period);
@@ -169,7 +201,6 @@ function hydrateRow($db, $metaRow, $period)
     }
 
     return array_merge($metaRow, $saldo, array(
-        'com_id' => $commission ? $commission['id'] : null,
         'com_date' => $commission ? $commission['com_date'] : null,
         'com_events' => $commission ? $commission['com_events'] : null,
         'com_action_date' => $commission ? $commission['action_date'] : null,
@@ -184,30 +215,31 @@ function hydrateRow($db, $metaRow, $period)
     ));
 }
 
-function listRows($db)
+function ncListRows($db)
 {
-    $user = currentUser($db);
-    $period = activePeriodId($db);
+    $user = ncCurrentUser($db);
+    $period = ncActivePeriodId($db);
     if (!$period) {
-        newCommissionsFail('Не найден активный период.', 400);
+        ncFail('Не найден активный период.', 400);
     }
 
-    $region = selectedRegion($db, $user);
-    $search = cleanString(req('search'));
-    $offset = max(0, (int)req('offset', 0));
-    $limit = min(500, max(1, (int)req('limit', 100)));
+    $region = ncSelectedRegion($user);
+    $search = ncString(ncReq('search'));
+    $offset = max(0, (int)ncReq('offset', 0));
+    $limit = min(500, max(1, (int)ncReq('limit', 100)));
 
     $where = '`period` = ?i';
     $params = array($period);
 
     if ($region) {
-        $where .= ' AND `region` = ?i';
+        $where .= ' AND `region` = ?s';
         $params[] = $region;
     }
 
     if ($search) {
-        $where .= ' AND (`inn` LIKE ?s OR `name` LIKE ?s OR `kno` LIKE ?s OR `address` LIKE ?s)';
+        $where .= ' AND (`inn` LIKE ?s OR `name` LIKE ?s OR `kno` LIKE ?s OR `address` LIKE ?s OR `oktmo` LIKE ?s)';
         $like = '%' . $search . '%';
+        $params[] = $like;
         $params[] = $like;
         $params[] = $like;
         $params[] = $like;
@@ -220,13 +252,13 @@ function listRows($db)
 
     $result = array();
     foreach ($rows as $row) {
-        $result[] = hydrateRow($db, $row, $period);
+        $result[] = ncHydrateRow($db, $row, $period);
     }
 
-    newCommissionsRespond(array('status' => 'success', 'data' => $result, 'period' => $period, 'mode' => 'new'));
+    ncRespond(array('status' => 'success', 'data' => $result, 'period' => $period, 'mode' => 'new'));
 }
 
-function getFiles($db, $inn, $period)
+function ncGetFiles($db, $inn, $period)
 {
     return $db->getAll(
         'SELECT `id`, `uploaded_at`, `original_filename`, `new_filename` FROM `new_files` WHERE `inn` = ?s AND `period` = ?i ORDER BY `uploaded_at` DESC, `id` DESC',
@@ -235,45 +267,45 @@ function getFiles($db, $inn, $period)
     );
 }
 
-function getInfo($db)
+function ncGetInfo($db)
 {
-    $user = currentUser($db);
-    $period = activePeriodId($db);
-    $inn = cleanInn(req('inn'));
+    $user = ncCurrentUser($db);
+    $period = ncActivePeriodId($db);
+    $inn = ncInn(ncReq('inn'));
     if (!$inn) {
-        newCommissionsFail('ИНН не указан.', 400);
+        ncFail('ИНН не указан.', 400);
     }
 
-    ensureCanUseInn($db, $user, $inn, $period);
+    ncEnsureCanUseInn($db, $user, $inn, $period);
 
     $meta = $db->getRow('SELECT * FROM `new_meta` WHERE `inn` = ?s AND `period` = ?i LIMIT 1', $inn, (int)$period);
     if (!$meta) {
-        newCommissionsFail('Запись не найдена в новой таблице.', 404);
+        ncFail('Запись не найдена в новой таблице.', 404);
     }
 
-    if ((int)$user['isAdmin'] !== 1 && (int)$meta['region'] !== (int)$user['region']) {
-        newCommissionsFail('Нет доступа к записи другого региона.', 403);
+    if ((int)$user['isAdmin'] !== 1 && !ncSameRegion($meta['region'], $user['region'])) {
+        ncFail('Нет доступа к записи другого региона.', 403);
     }
 
-    $row = hydrateRow($db, $meta, $period);
+    $row = ncHydrateRow($db, $meta, $period);
     $row['property'] = $db->getRow('SELECT * FROM `new_property` WHERE `inn` = ?s AND `period` = ?i LIMIT 1', $inn, (int)$period);
     $row['measure_info'] = $db->getRow('SELECT * FROM `new_measures` WHERE `inn` = ?s AND `period` = ?i LIMIT 1', $inn, (int)$period);
     $row['employees_summary'] = $db->getRow('SELECT * FROM `new_employees_summary` WHERE `inn` = ?s AND `period` = ?i LIMIT 1', $inn, (int)$period);
-    $row['files'] = getFiles($db, $inn, $period);
+    $row['files'] = ncGetFiles($db, $inn, $period);
 
-    $okvedCode = cleanString($meta['okved']);
+    $okvedCode = ncString($meta['okved']);
     if ($okvedCode) {
         $row['okved_info'] = $db->getRow('SELECT * FROM `okved` WHERE `code` = ?s LIMIT 1', $okvedCode);
     }
 
-    newCommissionsRespond(array('status' => 'success', 'data' => $row));
+    ncRespond(array('status' => 'success', 'data' => $row));
 }
 
-function collectSaldoInput()
+function ncCollectSaldoInput()
 {
-    $dates = req('sum_date', array());
-    $saldos = req('saldo', array());
-    $knsums = req('knsum', array());
+    $dates = ncReq('saldo_date', ncReq('sum_date', array()));
+    $saldos = ncReq('saldo_value', ncReq('saldo', array()));
+    $knsums = ncReq('knsum_value', ncReq('knsum', array()));
 
     if (!is_array($dates)) {
         $dates = array($dates);
@@ -287,15 +319,18 @@ function collectSaldoInput()
 
     $rows = array();
     for ($i = 0; $i < 7; $i++) {
-        $date = isset($dates[$i]) ? cleanString($dates[$i]) : null;
-        $saldo = isset($saldos[$i]) ? cleanDecimal($saldos[$i]) : null;
-        $knsum = isset($knsums[$i]) ? cleanDecimal($knsums[$i]) : null;
+        $date = isset($dates[$i]) ? ncString($dates[$i]) : null;
+        $saldo = isset($saldos[$i]) ? ncDecimal($saldos[$i]) : null;
+        $knsum = isset($knsums[$i]) ? ncDecimal($knsums[$i]) : null;
 
         if ($date || $saldo !== null || $knsum !== null) {
+            if (!$date || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
+                ncFail('Проверьте даты сальдо.', 400);
+            }
             $rows[] = array(
                 'sum_date' => $date,
-                'saldo' => $saldo,
-                'knsum' => $knsum,
+                'saldo' => $saldo === null ? 0 : $saldo,
+                'knsum' => $knsum === null ? 0 : $knsum,
             );
         }
     }
@@ -303,11 +338,11 @@ function collectSaldoInput()
     return $rows;
 }
 
-function upsertProperty($db, $inn, $period)
+function ncUpsertProperty($db, $inn, $period)
 {
-    $countTransport = cleanInt(req('count_transport'));
-    $countGround = cleanInt(req('count_ground'));
-    $countNedvizh = cleanInt(req('count_nedvizh'));
+    $countTransport = ncInt(ncReq('count_transport'));
+    $countGround = ncInt(ncReq('count_ground'));
+    $countNedvizh = ncInt(ncReq('count_nedvizh'));
 
     $exists = $db->getOne('SELECT `id` FROM `new_property` WHERE `inn` = ?s AND `period` = ?i LIMIT 1', $inn, (int)$period);
     if ($exists) {
@@ -330,14 +365,14 @@ function upsertProperty($db, $inn, $period)
     }
 }
 
-function upsertMeasures($db, $inn, $period)
+function ncUpsertMeasures($db, $inn, $period)
 {
-    $isRequirement = cleanBool(req('is_requirement'));
-    $isResult46 = cleanBool(req('is_result_46'));
-    $resolution47Count = cleanInt(req('resolution_47_count'));
-    $resolution47Debt = cleanDecimal(req('resolution_47_debt'));
-    $zvspCount = cleanInt(req('zvsp_count'));
-    $zvspDebt = cleanDecimal(req('zvsp_debt'));
+    $isRequirement = ncBool(ncReq('is_requirement'));
+    $isResult46 = ncBool(ncReq('is_result_46'));
+    $resolution47Count = ncInt(ncReq('resolution_47_count'));
+    $resolution47Debt = ncDecimal(ncReq('resolution_47_debt'));
+    $zvspCount = ncInt(ncReq('zvsp_count'));
+    $zvspDebt = ncDecimal(ncReq('zvsp_debt'));
 
     $exists = $db->getOne('SELECT `id` FROM `new_measures` WHERE `inn` = ?s AND `period` = ?i LIMIT 1', $inn, (int)$period);
     if ($exists) {
@@ -346,9 +381,9 @@ function upsertMeasures($db, $inn, $period)
             (int)$isRequirement,
             (int)$isResult46,
             (int)$resolution47Count,
-            $resolution47Debt,
+            $resolution47Debt === null ? 0 : $resolution47Debt,
             (int)$zvspCount,
-            $zvspDebt,
+            $zvspDebt === null ? 0 : $zvspDebt,
             (int)$exists
         );
     } else {
@@ -358,25 +393,25 @@ function upsertMeasures($db, $inn, $period)
             (int)$isRequirement,
             (int)$isResult46,
             (int)$resolution47Count,
-            $resolution47Debt,
+            $resolution47Debt === null ? 0 : $resolution47Debt,
             (int)$zvspCount,
-            $zvspDebt,
+            $zvspDebt === null ? 0 : $zvspDebt,
             (int)$period
         );
     }
 }
 
-function upsertEmployeesSummary($db, $inn, $period)
+function ncUpsertEmployeesSummary($db, $inn, $period)
 {
-    $workersCount = cleanInt(req('workers_count', req('workersWithDebt')));
-    $workersDebt = cleanDecimal(req('workers_debt', req('total_emp_saldo')));
+    $workersCount = ncInt(ncReq('workers_count', ncReq('workersWithDebt')));
+    $workersDebt = ncDecimal(ncReq('workers_debt', ncReq('total_emp_saldo')));
 
     $exists = $db->getOne('SELECT `id` FROM `new_employees_summary` WHERE `inn` = ?s AND `period` = ?i LIMIT 1', $inn, (int)$period);
     if ($exists) {
         $db->query(
             'UPDATE `new_employees_summary` SET `workers_count` = ?i, `workers_debt` = ?s WHERE `id` = ?i',
             (int)$workersCount,
-            $workersDebt,
+            $workersDebt === null ? 0 : $workersDebt,
             (int)$exists
         );
     } else {
@@ -384,13 +419,13 @@ function upsertEmployeesSummary($db, $inn, $period)
             'INSERT INTO `new_employees_summary` (`inn`, `workers_count`, `workers_debt`, `period`) VALUES (?s, ?i, ?s, ?i)',
             $inn,
             (int)$workersCount,
-            $workersDebt,
+            $workersDebt === null ? 0 : $workersDebt,
             (int)$period
         );
     }
 }
 
-function saveProtocolFileIfExists($db, $inn, $period, $region)
+function ncSaveProtocolFileIfExists($db, $inn, $period, $region)
 {
     if (empty($_FILES['protocol_file']) || empty($_FILES['protocol_file']['tmp_name'])) {
         return null;
@@ -398,17 +433,17 @@ function saveProtocolFileIfExists($db, $inn, $period, $region)
 
     $file = $_FILES['protocol_file'];
     if (!empty($file['error'])) {
-        newCommissionsFail('Ошибка загрузки файла протокола. Код: ' . (int)$file['error'], 400);
+        ncFail('Ошибка загрузки файла протокола. Код: ' . (int)$file['error'], 400);
     }
 
     if ((int)$file['size'] > 10 * 1024 * 1024) {
-        newCommissionsFail('Файл протокола больше 10 МБ.', 400);
+        ncFail('Файл протокола больше 10 МБ.', 400);
     }
 
     $originalName = basename($file['name']);
     $ext = strtolower(pathinfo($originalName, PATHINFO_EXTENSION));
     if ($ext !== 'pdf') {
-        newCommissionsFail('Можно загрузить только PDF-файл протокола.', 400);
+        ncFail('Можно загрузить только PDF-файл протокола.', 400);
     }
 
     $periodRow = $db->getRow('SELECT `quartal`, `year` FROM `periods` WHERE `id` = ?i LIMIT 1', (int)$period);
@@ -417,14 +452,14 @@ function saveProtocolFileIfExists($db, $inn, $period, $region)
     $uploadDir = __DIR__ . '/uploads/' . $periodFolder . '/' . $regionFolder;
 
     if (!is_dir($uploadDir) && !mkdir($uploadDir, 0775, true)) {
-        newCommissionsFail('Не удалось создать папку для загрузки протокола.', 500);
+        ncFail('Не удалось создать папку для загрузки протокола.', 500);
     }
 
     $newName = 'new_' . $inn . '_' . date('YmdHis') . '_' . bin2hex(random_bytes(4)) . '.pdf';
     $target = $uploadDir . '/' . $newName;
 
     if (!move_uploaded_file($file['tmp_name'], $target)) {
-        newCommissionsFail('Не удалось сохранить файл протокола.', 500);
+        ncFail('Не удалось сохранить файл протокола.', 500);
     }
 
     $db->query(
@@ -438,68 +473,77 @@ function saveProtocolFileIfExists($db, $inn, $period, $region)
     return $newName;
 }
 
-function saveRow($db, $isUpdate)
+function ncSaveRow($db, $isUpdate)
 {
-    $user = currentUser($db);
-    $period = activePeriodId($db);
+    $user = ncCurrentUser($db);
+    $period = ncActivePeriodId($db);
     if (!$period) {
-        newCommissionsFail('Не найден период.', 400);
+        ncFail('Выберите квартал.', 400);
     }
 
-    $inn = cleanInn(req('inn'));
-    if (!$inn) {
-        newCommissionsFail('ИНН обязателен.', 400);
+    $inn = ncInn(ncReq('inn'));
+    if (!$inn || !preg_match('/^\d{10}(\d{2})?$/', $inn)) {
+        ncFail('Укажите корректный ИНН.', 400);
     }
 
-    $oldInn = cleanInn(req('original_inn', $inn));
-    $region = selectedRegion($db, $user);
+    $oldInn = ncInn(ncReq('original_inn', $inn));
+    $region = ncSelectedRegion($user);
     if ((int)$user['isAdmin'] === 1) {
-        $postedRegion = cleanInt(req('region'));
+        $postedRegion = ncRegion(ncReq('region'));
         if ($postedRegion) {
             $region = $postedRegion;
         }
     }
+    if (!$region) {
+        ncFail('Не удалось определить регион. Выберите регион перед сохранением записи.', 400);
+    }
 
-    ensureCanUseInn($db, $user, $oldInn, $period, $region);
+    ncEnsureCanUseInn($db, $user, $oldInn, $period, $region);
 
-    $name = cleanString(req('name'));
+    $name = ncString(ncReq('name'));
     if (!$name) {
-        newCommissionsFail('Наименование обязательно.', 400);
+        ncFail('Наименование обязательно.', 400);
     }
 
     $exists = $db->getRow('SELECT `inn`, `region` FROM `new_meta` WHERE `inn` = ?s AND `period` = ?i LIMIT 1', $oldInn, (int)$period);
     if (!$isUpdate && $exists) {
-        newCommissionsFail('Такая новая запись уже существует в выбранном периоде.', 409);
+        ncFail('Такая новая запись уже существует в выбранном периоде.', 409);
     }
     if ($isUpdate && !$exists) {
-        newCommissionsFail('Запись для редактирования не найдена.', 404);
+        ncFail('Запись для редактирования не найдена.', 404);
+    }
+    if ($isUpdate && $oldInn !== $inn) {
+        $duplicate = $db->getOne('SELECT `id` FROM `new_meta` WHERE `inn` = ?s AND `period` = ?i LIMIT 1', $inn, (int)$period);
+        if ($duplicate) {
+            ncFail('Нельзя изменить ИНН: запись с таким ИНН уже есть в новой таблице за выбранный период.', 409);
+        }
     }
 
     $meta = array(
         'name' => $name,
         'region' => $region,
-        'kno' => cleanString(req('kno')),
-        'okved' => cleanString(req('okved')),
-        'avr_headcnt_2024' => cleanInt(req('avr_headcnt_2024')),
-        'avr_headcnt' => cleanInt(req('avr_headcnt')),
-        'avr_headcnt_prev_year' => cleanInt(req('avr_headcnt_prev_year')),
-        'avr_headcnt_prev_prev_year' => cleanInt(req('avr_headcnt_prev_prev_year')),
-        'revenue_current_2024' => cleanDecimal(req('revenue_current_2024')),
-        'revenue' => cleanDecimal(req('revenue')),
-        'revenue_prev_year' => cleanDecimal(req('revenue_prev_year')),
-        'revenue_prev_prev_year' => cleanDecimal(req('revenue_prev_prev_year')),
-        'address' => cleanString(req('address')),
-        'oktmo' => cleanString(req('oktmo')),
+        'kno' => ncString(ncReq('kno')),
+        'okved' => ncString(ncReq('okved')),
+        'avr_headcnt_2024' => ncInt(ncReq('avr_headcnt_2024')),
+        'avr_headcnt' => ncInt(ncReq('avr_headcnt')),
+        'avr_headcnt_prev_year' => ncInt(ncReq('avr_headcnt_prev_year')),
+        'avr_headcnt_prev_prev_year' => ncInt(ncReq('avr_headcnt_prev_prev_year')),
+        'revenue_current_2024' => ncDecimal(ncReq('revenue_current_2024')),
+        'revenue' => ncDecimal(ncReq('revenue')),
+        'revenue_prev_year' => ncDecimal(ncReq('revenue_prev_year')),
+        'revenue_prev_prev_year' => ncDecimal(ncReq('revenue_prev_prev_year')),
+        'address' => ncString(ncReq('address')),
+        'oktmo' => ncString(ncReq('oktmo')),
     );
 
     $db->query('START TRANSACTION');
     try {
         if ($isUpdate) {
             $db->query(
-                'UPDATE `new_meta` SET `inn` = ?s, `name` = ?s, `region` = ?i, `kno` = ?s, `okved` = ?s, `avr_headcnt_2024` = ?i, `avr_headcnt` = ?i, `avr_headcnt_prev_year` = ?i, `avr_headcnt_prev_prev_year` = ?i, `revenue_current_2024` = ?s, `revenue` = ?s, `revenue_prev_year` = ?s, `revenue_prev_prev_year` = ?s, `address` = ?s, `oktmo` = ?s WHERE `inn` = ?s AND `period` = ?i',
+                'UPDATE `new_meta` SET `inn` = ?s, `name` = ?s, `region` = ?s, `kno` = ?s, `okved` = ?s, `avr_headcnt_2024` = ?i, `avr_headcnt` = ?i, `avr_headcnt_prev_year` = ?i, `avr_headcnt_prev_prev_year` = ?i, `revenue_current_2024` = ?s, `revenue` = ?s, `revenue_prev_year` = ?s, `revenue_prev_prev_year` = ?s, `address` = ?s, `oktmo` = ?s WHERE `inn` = ?s AND `period` = ?i',
                 $inn,
                 $meta['name'],
-                (int)$meta['region'],
+                $meta['region'],
                 $meta['kno'],
                 $meta['okved'],
                 (int)$meta['avr_headcnt_2024'],
@@ -525,10 +569,10 @@ function saveRow($db, $isUpdate)
             }
         } else {
             $db->query(
-                'INSERT INTO `new_meta` (`inn`, `name`, `region`, `kno`, `okved`, `avr_headcnt_2024`, `avr_headcnt`, `avr_headcnt_prev_year`, `avr_headcnt_prev_prev_year`, `revenue_current_2024`, `revenue`, `revenue_prev_year`, `revenue_prev_prev_year`, `address`, `oktmo`, `period`) VALUES (?s, ?s, ?i, ?s, ?s, ?i, ?i, ?i, ?i, ?s, ?s, ?s, ?s, ?s, ?s, ?i)',
+                'INSERT INTO `new_meta` (`inn`, `name`, `region`, `kno`, `okved`, `avr_headcnt_2024`, `avr_headcnt`, `avr_headcnt_prev_year`, `avr_headcnt_prev_prev_year`, `revenue_current_2024`, `revenue`, `revenue_prev_year`, `revenue_prev_prev_year`, `address`, `oktmo`, `period`) VALUES (?s, ?s, ?s, ?s, ?s, ?i, ?i, ?i, ?i, ?s, ?s, ?s, ?s, ?s, ?s, ?i)',
                 $inn,
                 $meta['name'],
-                (int)$meta['region'],
+                $meta['region'],
                 $meta['kno'],
                 $meta['okved'],
                 (int)$meta['avr_headcnt_2024'],
@@ -546,7 +590,7 @@ function saveRow($db, $isUpdate)
         }
 
         $db->query('DELETE FROM `new_saldo` WHERE `inn` = ?s AND `period` = ?i', $inn, (int)$period);
-        foreach (collectSaldoInput() as $saldoRow) {
+        foreach (ncCollectSaldoInput() as $saldoRow) {
             $db->query(
                 'INSERT INTO `new_saldo` (`inn`, `saldo`, `knsum`, `sum_date`, `period`) VALUES (?s, ?s, ?s, ?s, ?i)',
                 $inn,
@@ -557,147 +601,165 @@ function saveRow($db, $isUpdate)
             );
         }
 
-        upsertProperty($db, $inn, $period);
-        upsertMeasures($db, $inn, $period);
-        upsertEmployeesSummary($db, $inn, $period);
+        ncUpsertProperty($db, $inn, $period);
+        ncUpsertMeasures($db, $inn, $period);
+        ncUpsertEmployeesSummary($db, $inn, $period);
 
         $db->query(
             'INSERT INTO `new_commissions` (`inn`, `com_date`, `com_events`, `action_date`, `comment`, `period`) VALUES (?s, ?s, ?s, NOW(), ?s, ?i)',
             $inn,
-            cleanString(req('interactionDate', req('com_date'))),
-            cleanString(req('commissonValue', req('com_events'))),
-            cleanString(req('commissionComment', req('comment'))),
+            ncString(ncReq('interactionDate', ncReq('com_date'))),
+            ncString(ncReq('commissonValue', ncReq('com_events'))),
+            ncString(ncReq('commissionComment', ncReq('comment'))),
             (int)$period
         );
 
         $db->query(
             'INSERT INTO `new_events` (`inn`, `events`, `measures`, `administration`, `action_date`, `period`) VALUES (?s, ?s, ?i, ?i, NOW(), ?i)',
             $inn,
-            cleanString(req('commissionResult', req('events'))),
-            cleanBool(req('measures')),
-            cleanBool(req('administration')),
+            ncString(ncReq('commissionResult', ncReq('events'))),
+            ncBool(ncReq('measures')),
+            ncBool(ncReq('administration')),
             (int)$period
         );
 
-        saveProtocolFileIfExists($db, $inn, $period, $region);
-        logNewAction($db, $user['id'], $isUpdate ? 'updateNewCommission' : 'createNewCommission', $inn, $period);
+        ncSaveProtocolFileIfExists($db, $inn, $period, $region);
+        ncLogAction($db, $user['id'], $isUpdate ? 'updateNewCommission' : 'createNewCommission', $inn, $period);
 
         $db->query('COMMIT');
-    } catch (Exception $e) {
+    } catch (Throwable $e) {
         $db->query('ROLLBACK');
-        newCommissionsFail('Ошибка сохранения записи: ' . $e->getMessage(), 500);
+        ncFail('Ошибка сохранения записи: ' . $e->getMessage(), 500);
     }
 
-    newCommissionsRespond(array('status' => 'success', 'message' => $isUpdate ? 'Запись обновлена.' : 'Запись добавлена.', 'inn' => $inn, 'period' => $period));
+    ncRespond(array('status' => 'success', 'message' => $isUpdate ? 'Запись обновлена.' : 'Запись добавлена.', 'inn' => $inn, 'period' => $period));
 }
 
-function deleteRow($db)
+function ncDeleteRow($db)
 {
-    $user = currentUser($db);
-    $period = activePeriodId($db);
-    $inn = cleanInn(req('inn'));
+    $user = ncCurrentUser($db);
+    $period = ncActivePeriodId($db);
+    $inn = ncInn(ncReq('inn'));
     if (!$inn) {
-        newCommissionsFail('ИНН не указан.', 400);
+        ncFail('ИНН не указан.', 400);
     }
 
-    ensureCanUseInn($db, $user, $inn, $period);
+    ncEnsureCanUseInn($db, $user, $inn, $period);
 
     $db->query('START TRANSACTION');
     try {
-        $tablesWithInn = array('new_meta', 'new_saldo', 'new_commissions', 'new_events', 'new_files', 'new_property', 'new_measures', 'new_employees_summary');
-        foreach ($tablesWithInn as $table) {
+        foreach (array('new_meta', 'new_saldo', 'new_commissions', 'new_events', 'new_files', 'new_property', 'new_measures', 'new_employees_summary') as $table) {
             $db->query('DELETE FROM `' . $table . '` WHERE `inn` = ?s AND `period` = ?i', $inn, (int)$period);
         }
         $db->query('DELETE FROM `new_employees` WHERE `org_inn` = ?s AND `period` = ?i', $inn, (int)$period);
-        logNewAction($db, $user['id'], 'deleteNewCommission', $inn, $period);
+        ncLogAction($db, $user['id'], 'deleteNewCommission', $inn, $period);
         $db->query('COMMIT');
-    } catch (Exception $e) {
+    } catch (Throwable $e) {
         $db->query('ROLLBACK');
-        newCommissionsFail('Ошибка удаления записи: ' . $e->getMessage(), 500);
+        ncFail('Ошибка удаления записи: ' . $e->getMessage(), 500);
     }
 
-    newCommissionsRespond(array('status' => 'success', 'message' => 'Запись удалена.'));
+    ncRespond(array('status' => 'success', 'message' => 'Запись удалена.'));
 }
 
-function periodDates($db)
+function ncGeneratedPeriodDates($db, $period)
 {
-    $period = activePeriodId($db);
     $p = $db->getRow('SELECT `quartal_start`, `quartal_end`, `quartal`, `year` FROM `periods` WHERE `id` = ?i LIMIT 1', (int)$period);
-    if (!$p) {
-        newCommissionsFail('Период не найден.', 404);
+    if (!$p || !$p['quartal_start'] || !$p['quartal_end']) {
+        return array();
     }
 
     $start = new DateTime($p['quartal_start']);
     $end = new DateTime($p['quartal_end']);
     $dates = array();
-    $cursor = clone $start;
+    $monthCursor = new DateTime($start->format('Y-m-01'));
+    $lastMonth = new DateTime($end->format('Y-m-01'));
 
-    while ($cursor <= $end && count($dates) < 7) {
-        $dates[] = $cursor->format('Y-m-d');
-        $cursor->modify('+14 day');
+    while ($monthCursor <= $lastMonth) {
+        foreach (array(1, 26) as $day) {
+            $date = DateTime::createFromFormat('Y-m-d', $monthCursor->format('Y-m-') . str_pad((string)$day, 2, '0', STR_PAD_LEFT));
+            if ($date && $date >= $start && $date <= $end) {
+                $dates[$date->format('Y-m-d')] = $date->format('Y-m-d');
+            }
+        }
+        $monthCursor->modify('+1 month');
     }
 
-    while (count($dates) < 7) {
-        $last = count($dates) ? new DateTime($dates[count($dates) - 1]) : clone $start;
-        $last->modify('+14 day');
-        $dates[] = $last->format('Y-m-d');
+    if ($end->format('m-d') === '12-31') {
+        $dates[$end->format('Y-m-d')] = $end->format('Y-m-d');
     }
 
-    newCommissionsRespond(array('status' => 'success', 'data' => $dates, 'period' => $period));
+    rsort($dates);
+    return array_slice(array_values($dates), 0, 7);
 }
 
-function actionsList($db)
+function ncPeriodDates($db)
 {
-    $user = currentUser($db);
-    $period = activePeriodId($db);
-    $inn = cleanInn(req('inn'));
-    if (!$inn) {
-        newCommissionsFail('ИНН не указан.', 400);
+    $period = ncActivePeriodId($db);
+    if (!$period) {
+        ncFail('Период не найден.', 404);
     }
 
-    ensureCanUseInn($db, $user, $inn, $period);
+    $dates = $db->getCol('SELECT `value_date` FROM `period_dates` WHERE `period_id` = ?i AND `is_active` = 1 ORDER BY `value_date` DESC LIMIT 7', (int)$period);
+    if (!$dates) {
+        $dates = ncGeneratedPeriodDates($db, $period);
+    }
+
+    ncRespond(array('status' => 'success', 'data' => array_values($dates), 'period' => $period));
+}
+
+function ncActionsList($db)
+{
+    $user = ncCurrentUser($db);
+    $period = ncActivePeriodId($db);
+    $inn = ncInn(ncReq('inn'));
+    if (!$inn) {
+        ncFail('ИНН не указан.', 400);
+    }
+
+    ncEnsureCanUseInn($db, $user, $inn, $period);
     $rows = $db->getAll(
         'SELECT a.`date`, a.`action`, u.`username` FROM `new_actions` a LEFT JOIN `users` u ON u.`id` = a.`user_id` WHERE a.`inn` = ?s AND a.`period` = ?i ORDER BY a.`date` DESC, a.`id` DESC LIMIT 100',
         $inn,
         (int)$period
     );
 
-    newCommissionsRespond(array('status' => 'success', 'data' => $rows));
+    ncRespond(array('status' => 'success', 'data' => $rows));
 }
 
 if (!isset($db)) {
-    newCommissionsFail('Подключение к БД не инициализировано.', 500);
+    ncFail('Подключение к БД не инициализировано.', 500);
 }
 
-$task = req('task', 'table');
+$task = ncReq('task', 'table');
 
 switch ($task) {
     case 'table':
     case 'new_table':
-        listRows($db);
+        ncListRows($db);
         break;
     case 'getinfo':
     case 'new_getinfo':
-        getInfo($db);
+        ncGetInfo($db);
         break;
     case 'create':
     case 'new_create':
-        saveRow($db, false);
+        ncSaveRow($db, false);
         break;
     case 'update':
     case 'new_update':
-        saveRow($db, true);
+        ncSaveRow($db, true);
         break;
     case 'delete':
     case 'new_delete':
-        deleteRow($db);
+        ncDeleteRow($db);
         break;
     case 'period_dates':
-        periodDates($db);
+        ncPeriodDates($db);
         break;
     case 'get_actions':
-        actionsList($db);
+        ncActionsList($db);
         break;
     default:
-        newCommissionsFail('Неизвестная задача API: ' . $task, 404);
+        ncFail('Неизвестная задача API: ' . $task, 404);
 }

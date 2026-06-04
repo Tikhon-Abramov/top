@@ -10,23 +10,42 @@ function respond($data, $status = 200) {
     exit;
 }
 
-if (empty($_SESSION['user_id'])) {
-    respond(array('status' => 'error', 'message' => 'Сессия не найдена.'), 401);
+function request_value($key, $default = null) {
+    if (isset($_POST[$key])) return $_POST[$key];
+    if (isset($_GET[$key])) return $_GET[$key];
+    return $default;
 }
 
-$user = $db->getRow('SELECT `id`, `isAdmin`, `region` FROM `users` WHERE `id` = ?i LIMIT 1', (int)$_SESSION['user_id']);
+function current_user($db) {
+    $user = null;
+    if (!empty($_SESSION['user_id'])) {
+        $user = $db->getRow('SELECT `id`, `isAdmin`, `region` FROM `users` WHERE `id` = ?i LIMIT 1', (int)$_SESSION['user_id']);
+    }
+    if (!$user) {
+        $key = request_value('user');
+        if (!$key && !empty($_SESSION['top-debts']['key'])) $key = $_SESSION['top-debts']['key'];
+        if ($key) $user = $db->getRow('SELECT `id`, `isAdmin`, `region` FROM `users` WHERE `key` = ?s LIMIT 1', $key);
+    }
+    return $user;
+}
+
+function same_region($a, $b) {
+    return ltrim((string)$a, '0') === ltrim((string)$b, '0');
+}
+
+$user = current_user($db);
 $inn = isset($_POST['inn']) ? preg_replace('/\D+/', '', $_POST['inn']) : '';
 $period = isset($_POST['period']) ? (int)$_POST['period'] : (int)$db->getOne('SELECT `id` FROM `periods` WHERE `is_active` = 1 LIMIT 1');
 
 if (!$inn || !$period || !$user || empty($_FILES['file'])) {
-    respond(array('status' => 'error', 'message' => 'Некорректные параметры.'), 400);
+    respond(array('status' => 'error', 'message' => 'Некорректные параметры или сессия не найдена.'), 400);
 }
 
 $meta = $db->getRow('SELECT `region` FROM `new_meta` WHERE `inn` = ?s AND `period` = ?i LIMIT 1', $inn, $period);
 if (!$meta) {
     respond(array('status' => 'error', 'message' => 'Сначала сохраните новую запись.'), 404);
 }
-if ((int)$user['isAdmin'] !== 1 && (int)$meta['region'] !== (int)$user['region']) {
+if ((int)$user['isAdmin'] !== 1 && !same_region($meta['region'], $user['region'])) {
     respond(array('status' => 'error', 'message' => 'Нет доступа.'), 403);
 }
 
@@ -45,7 +64,7 @@ if (strtolower(pathinfo($originalName, PATHINFO_EXTENSION)) !== 'pdf') {
 
 $periodRow = $db->getRow('SELECT `quartal`, `year` FROM `periods` WHERE `id` = ?i LIMIT 1', $period);
 $folder = $periodRow ? ($periodRow['quartal'] . '-' . $periodRow['year']) : ('period-' . $period);
-$dir = __DIR__ . '/../uploads/' . $folder . '/' . (int)$meta['region'];
+$dir = __DIR__ . '/../uploads/' . $folder . '/' . (string)$meta['region'];
 if (!is_dir($dir) && !mkdir($dir, 0775, true)) {
     respond(array('status' => 'error', 'message' => 'Не удалось создать папку загрузки.'), 500);
 }
@@ -56,4 +75,4 @@ if (!move_uploaded_file($file['tmp_name'], $dir . '/' . $newName)) {
 }
 
 $db->query('INSERT INTO `new_files` (`uploaded_at`, `original_filename`, `new_filename`, `inn`, `period`) VALUES (NOW(), ?s, ?s, ?s, ?i)', $originalName, $newName, $inn, $period);
-respond(array('status' => 'success', 'message' => 'Файл загружен.'));
+respond(array('status' => 'success', 'success' => true, 'message' => 'Файл загружен.'));
