@@ -40,12 +40,15 @@ $period = isset($_POST['period']) ? (int)$_POST['period'] : (int)$db->getOne('SE
 if (!$inn || !$period || !$user || empty($_FILES['file'])) {
     respond(array('status' => 'error', 'message' => 'Некорректные параметры или сессия не найдена.'), 400);
 }
+if (empty($user['region'])) {
+    respond(array('status' => 'error', 'message' => 'У пользователя не указан регион.'), 403);
+}
 
 $meta = $db->getRow('SELECT `region` FROM `new_meta` WHERE `inn` = ?s AND `period` = ?i LIMIT 1', $inn, $period);
 if (!$meta) {
     respond(array('status' => 'error', 'message' => 'Сначала сохраните новую запись.'), 404);
 }
-if ((int)$user['isAdmin'] !== 1 && !same_region($meta['region'], $user['region'])) {
+if (!same_region($meta['region'], $user['region'])) {
     respond(array('status' => 'error', 'message' => 'Нет доступа.'), 403);
 }
 

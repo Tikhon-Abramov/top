@@ -6,6 +6,23 @@ require_once __DIR__ . '/k.phar';
 
 header('Content-Type: application/json; charset=utf-8');
 
+ini_set('display_errors', '0');
+error_reporting(E_ALL);
+
+register_shutdown_function(function () {
+    $error = error_get_last();
+    if ($error && in_array($error['type'], array(E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR), true)) {
+        if (!headers_sent()) {
+            http_response_code(500);
+            header('Content-Type: application/json; charset=utf-8');
+        }
+        echo json_encode(array(
+            'status' => 'error',
+            'message' => 'Критическая PHP-ошибка в new_commissions_api.php: ' . $error['message']
+        ), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    }
+});
+
 function ncRespond($data, $status = 200)
 {
     http_response_code($status);
@@ -121,12 +138,21 @@ function ncCurrentUser($db)
     return $user;
 }
 
+function ncUserRegion($user)
+{
+    $region = isset($user['region']) ? ncRegion($user['region']) : null;
+    if (!$region) {
+        ncFail('У пользователя не указан регион. Сохранение и просмотр новой таблицы невозможны.', 403);
+    }
+    return $region;
+}
+
 function ncSelectedRegion($user)
 {
-    if ((int)$user['isAdmin'] === 1) {
-        return ncRegion(ncReq('region'));
-    }
-    return ncRegion($user['region']);
+    // В новой таблице регион всегда берётся из карточки текущего пользователя.
+    // Переданный с фронта region и выбор региона администратором намеренно игнорируются,
+    // чтобы запись была привязана к региону создателя и была видна только этому региону.
+    return ncUserRegion($user);
 }
 
 function ncSameRegion($a, $b)
@@ -136,18 +162,15 @@ function ncSameRegion($a, $b)
 
 function ncEnsureCanUseInn($db, $user, $inn, $period, $region = null)
 {
-    if ((int)$user['isAdmin'] === 1) {
-        return true;
-    }
+    $userRegion = ncUserRegion($user);
 
-    $userRegion = ncRegion($user['region']);
     $row = $db->getRow('SELECT `inn`, `region` FROM `new_meta` WHERE `inn` = ?s AND `period` = ?i LIMIT 1', $inn, (int)$period);
     if ($row && !ncSameRegion($row['region'], $userRegion)) {
         ncFail('Нет доступа к записи другого региона.', 403);
     }
 
     if ($region !== null && !ncSameRegion($region, $userRegion)) {
-        ncFail('Нельзя создать запись для другого региона.', 403);
+        ncFail('Новая запись может быть создана только в регионе текущего пользователя.', 403);
     }
 
     return true;
@@ -255,7 +278,7 @@ function ncListRows($db)
         $result[] = ncHydrateRow($db, $row, $period);
     }
 
-    ncRespond(array('status' => 'success', 'data' => $result, 'period' => $period, 'mode' => 'new'));
+    ncRespond(array('status' => 'success', 'data' => $result, 'period' => $period, 'mode' => 'new', 'region_scope' => $region));
 }
 
 function ncGetFiles($db, $inn, $period)
@@ -291,6 +314,7 @@ function ncGetInfo($db)
     $row['property'] = $db->getRow('SELECT * FROM `new_property` WHERE `inn` = ?s AND `period` = ?i LIMIT 1', $inn, (int)$period);
     $row['measure_info'] = $db->getRow('SELECT * FROM `new_measures` WHERE `inn` = ?s AND `period` = ?i LIMIT 1', $inn, (int)$period);
     $row['employees_summary'] = $db->getRow('SELECT * FROM `new_employees_summary` WHERE `inn` = ?s AND `period` = ?i LIMIT 1', $inn, (int)$period);
+    $row['region_scope'] = ncUserRegion($user);
     $row['files'] = ncGetFiles($db, $inn, $period);
 
     $okvedCode = ncString($meta['okved']);
@@ -487,13 +511,7 @@ function ncSaveRow($db, $isUpdate)
     }
 
     $oldInn = ncInn(ncReq('original_inn', $inn));
-    $region = ncSelectedRegion($user);
-    if ((int)$user['isAdmin'] === 1) {
-        $postedRegion = ncRegion(ncReq('region'));
-        if ($postedRegion) {
-            $region = $postedRegion;
-        }
-    }
+    $region = ncUserRegion($user);
     if (!$region) {
         ncFail('Не удалось определить регион. Выберите регион перед сохранением записи.', 400);
     }
@@ -540,7 +558,7 @@ function ncSaveRow($db, $isUpdate)
     try {
         if ($isUpdate) {
             $db->query(
-                'UPDATE `new_meta` SET `inn` = ?s, `name` = ?s, `region` = ?s, `kno` = ?s, `okved` = ?s, `avr_headcnt_2024` = ?i, `avr_headcnt` = ?i, `avr_headcnt_prev_year` = ?i, `avr_headcnt_prev_prev_year` = ?i, `revenue_current_2024` = ?s, `revenue` = ?s, `revenue_prev_year` = ?s, `revenue_prev_prev_year` = ?s, `address` = ?s, `oktmo` = ?s WHERE `inn` = ?s AND `period` = ?i',
+                'UPDATE `new_meta` SET `inn` = ?s, `name` = ?s, `region` = ?s, `kno` = ?s, `okved` = ?s, `avr_headcnt_2024` = ?i, `avr_headcnt` = ?i, `avr_headcnt_prev_year` = ?i, `avr_headcnt_prev_prev_year` = ?i, `revenue_current_2024` = ?s, `revenue` = ?s, `revenue_prev_year` = ?s, `revenue_prev_prev_year` = ?s, `address` = ?s, `oktmo` = ?s, `updated_by_user_id` = ?i, `updated_at` = NOW() WHERE `inn` = ?s AND `period` = ?i',
                 $inn,
                 $meta['name'],
                 $meta['region'],
@@ -556,6 +574,7 @@ function ncSaveRow($db, $isUpdate)
                 $meta['revenue_prev_prev_year'],
                 $meta['address'],
                 $meta['oktmo'],
+                (int)$user['id'],
                 $oldInn,
                 (int)$period
             );
@@ -569,7 +588,7 @@ function ncSaveRow($db, $isUpdate)
             }
         } else {
             $db->query(
-                'INSERT INTO `new_meta` (`inn`, `name`, `region`, `kno`, `okved`, `avr_headcnt_2024`, `avr_headcnt`, `avr_headcnt_prev_year`, `avr_headcnt_prev_prev_year`, `revenue_current_2024`, `revenue`, `revenue_prev_year`, `revenue_prev_prev_year`, `address`, `oktmo`, `period`) VALUES (?s, ?s, ?s, ?s, ?s, ?i, ?i, ?i, ?i, ?s, ?s, ?s, ?s, ?s, ?s, ?i)',
+                'INSERT INTO `new_meta` (`inn`, `name`, `region`, `kno`, `okved`, `avr_headcnt_2024`, `avr_headcnt`, `avr_headcnt_prev_year`, `avr_headcnt_prev_prev_year`, `revenue_current_2024`, `revenue`, `revenue_prev_year`, `revenue_prev_prev_year`, `address`, `oktmo`, `period`, `created_by_user_id`, `created_at`, `updated_by_user_id`, `updated_at`) VALUES (?s, ?s, ?s, ?s, ?s, ?i, ?i, ?i, ?i, ?s, ?s, ?s, ?s, ?s, ?s, ?i, ?i, NOW(), ?i, NOW())',
                 $inn,
                 $meta['name'],
                 $meta['region'],
@@ -585,7 +604,9 @@ function ncSaveRow($db, $isUpdate)
                 $meta['revenue_prev_prev_year'],
                 $meta['address'],
                 $meta['oktmo'],
-                (int)$period
+                (int)$period,
+                (int)$user['id'],
+                (int)$user['id']
             );
         }
 
@@ -662,6 +683,22 @@ function ncDeleteRow($db)
     ncRespond(array('status' => 'success', 'message' => 'Запись удалена.'));
 }
 
+
+function ncTableExists($db, $tableName)
+{
+    $tableName = preg_replace('/[^a-zA-Z0-9_]/', '', (string)$tableName);
+    if ($tableName === '') {
+        return false;
+    }
+
+    try {
+        $row = $db->getRow('SHOW TABLES LIKE ?s', $tableName);
+        return (bool)$row;
+    } catch (Throwable $e) {
+        return false;
+    }
+}
+
 function ncGeneratedPeriodDates($db, $period)
 {
     $p = $db->getRow('SELECT `quartal_start`, `quartal_end`, `quartal`, `year` FROM `periods` WHERE `id` = ?i LIMIT 1', (int)$period);
@@ -697,12 +734,30 @@ function ncPeriodDates($db)
 {
     $period = ncActivePeriodId($db);
     if (!$period) {
-        ncFail('Период не найден.', 404);
+        ncRespond(array('status' => 'success', 'data' => array(), 'period' => 0, 'warning' => 'Период не найден.'));
     }
 
-    $dates = $db->getCol('SELECT `value_date` FROM `period_dates` WHERE `period_id` = ?i AND `is_active` = 1 ORDER BY `value_date` DESC LIMIT 7', (int)$period);
+    $dates = array();
+
+    try {
+        if (ncTableExists($db, 'period_dates')) {
+            $rows = $db->getAll('SELECT `value_date` FROM `period_dates` WHERE `period_id` = ?i AND `is_active` = 1 ORDER BY `value_date` DESC LIMIT 7', (int)$period);
+            foreach ($rows as $row) {
+                if (!empty($row['value_date'])) {
+                    $dates[] = $row['value_date'];
+                }
+            }
+        }
+    } catch (Throwable $e) {
+        $dates = array();
+    }
+
     if (!$dates) {
-        $dates = ncGeneratedPeriodDates($db, $period);
+        try {
+            $dates = ncGeneratedPeriodDates($db, $period);
+        } catch (Throwable $e) {
+            $dates = array();
+        }
     }
 
     ncRespond(array('status' => 'success', 'data' => array_values($dates), 'period' => $period));
@@ -733,33 +788,37 @@ if (!isset($db)) {
 
 $task = ncReq('task', 'table');
 
-switch ($task) {
-    case 'table':
-    case 'new_table':
-        ncListRows($db);
-        break;
-    case 'getinfo':
-    case 'new_getinfo':
-        ncGetInfo($db);
-        break;
-    case 'create':
-    case 'new_create':
-        ncSaveRow($db, false);
-        break;
-    case 'update':
-    case 'new_update':
-        ncSaveRow($db, true);
-        break;
-    case 'delete':
-    case 'new_delete':
-        ncDeleteRow($db);
-        break;
-    case 'period_dates':
-        ncPeriodDates($db);
-        break;
-    case 'get_actions':
-        ncActionsList($db);
-        break;
-    default:
-        ncFail('Неизвестная задача API: ' . $task, 404);
+try {
+    switch ($task) {
+        case 'table':
+        case 'new_table':
+            ncListRows($db);
+            break;
+        case 'getinfo':
+        case 'new_getinfo':
+            ncGetInfo($db);
+            break;
+        case 'create':
+        case 'new_create':
+            ncSaveRow($db, false);
+            break;
+        case 'update':
+        case 'new_update':
+            ncSaveRow($db, true);
+            break;
+        case 'delete':
+        case 'new_delete':
+            ncDeleteRow($db);
+            break;
+        case 'period_dates':
+            ncPeriodDates($db);
+            break;
+        case 'get_actions':
+            ncActionsList($db);
+            break;
+        default:
+            ncFail('Неизвестная задача API: ' . $task, 404);
+    }
+} catch (Throwable $e) {
+    ncFail('Ошибка API новой таблицы: ' . $e->getMessage(), 500);
 }

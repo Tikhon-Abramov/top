@@ -2479,7 +2479,7 @@ require_once('k.phar');
 
                             // Создаем элемент для даты и добавляем классы к нему
                             const dateElement = document.createElement('span');
-                            dateElement.classList.add('text-sm', 'text-gray-600');
+                            dateElement.classList.add('text-sm', 'text-gray-600'); 
                             dateElement.textContent = `${formattedDate}`;
 
                             // Добавляем элемент даты и информацию о пользователе в контейнер действия
@@ -2507,7 +2507,7 @@ require_once('k.phar');
 
 
 
-        //Сохранение данных по нажатию кнопки и закрытие формы
+        
         window.onload = function() {
             //Обновление информации в строке таблицы по ИНН
             function updateTableRow(inn, commissionData, block2Data) {

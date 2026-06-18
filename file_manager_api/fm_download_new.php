@@ -38,12 +38,15 @@ $id = isset($_GET['id']) ? (int)$_GET['id'] : 0;
 if (!$id || !$user) {
     fail('ID файла не указан или сессия не найдена.', 401);
 }
+if (empty($user['region'])) {
+    fail('У пользователя не указан регион.', 403);
+}
 
 $file = $db->getRow('SELECT f.*, m.`region`, p.`quartal`, p.`year` FROM `new_files` f LEFT JOIN `new_meta` m ON m.`inn` = f.`inn` AND m.`period` = f.`period` LEFT JOIN `periods` p ON p.`id` = f.`period` WHERE f.`id` = ?i LIMIT 1', $id);
 if (!$file) {
     fail('Файл не найден.', 404);
 }
-if ((int)$user['isAdmin'] !== 1 && !same_region($file['region'], $user['region'])) {
+if (!same_region($file['region'], $user['region'])) {
     fail('Нет доступа.', 403);
 }
 

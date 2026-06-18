@@ -68,15 +68,25 @@
   function apiParams(extra) {
     var params = new URLSearchParams(extra || {});
     var period = currentPeriod();
-    var region = currentRegion();
     var user = currentUserKey();
     if (period) params.set('period', period);
-    if (region) params.set('region', region);
+    // В новой таблице регион не передаём с фронта: сервер сам берёт users.region
+    // текущего пользователя и фильтрует записи только по нему.
     if (user) params.set('user', user);
     return params;
   }
 
-  function fetchJson(url, options) {
+  function fetchJson(url, options, timeoutMs) {
+    options = options || {};
+    var controller = null;
+    var timeoutId = null;
+
+    if (timeoutMs && window.AbortController) {
+      controller = new AbortController();
+      options.signal = controller.signal;
+      timeoutId = setTimeout(function () { controller.abort(); }, timeoutMs);
+    }
+
     return fetch(url, options).then(function (response) {
       return response.text().then(function (text) {
         var json;
@@ -90,6 +100,13 @@
         }
         return json;
       });
+    }).catch(function (error) {
+      if (error && error.name === 'AbortError') {
+        throw new Error('Запрос не ответил за ' + Math.round((timeoutMs || 0) / 1000) + ' сек.');
+      }
+      throw error;
+    }).finally(function () {
+      if (timeoutId) clearTimeout(timeoutId);
     });
   }
 
@@ -104,9 +121,8 @@
   }
 
   function showPageError(message) {
-    var tbody = $('#table tbody');
-    if (tbody && state.mode === 'new') {
-      tbody.innerHTML = '<tr><td colspan="14" class="border border-gray-200 p-4 text-center text-red-700">' + escapeHtml(message) + '</td></tr>';
+    if (state.mode === 'new') {
+      clearTableWithMessage(message, true);
       return;
     }
     alert(message);
@@ -115,6 +131,51 @@
   function hideError() {
     var block = $('#addRecordError');
     if (block) block.classList.add('hidden');
+  }
+
+
+  var NEW_MODE_OPTIONAL_FIELD_NAMES = [
+    'zvsp_count',
+    'zvsp_debt'
+  ];
+
+  function escapeSelector(value) {
+    if (window.CSS && typeof window.CSS.escape === 'function') {
+      return window.CSS.escape(value);
+    }
+    return String(value).replace(/([\"'#.:,>+~*^$[\]\()=\>|\/@])/g, '\\$1');
+  }
+
+  function removeRequiredMark(label) {
+    if (!label) return;
+    var html = label.innerHTML;
+    html = html.replace(/\s*<span[^>]*>\s*\*\s*<\/span>\s*/gi, '');
+    html = html.replace(/\s*\*\s*$/g, '');
+    label.innerHTML = html;
+  }
+
+  function makeNewModeOptionalFields() {
+    var form = $('#addRecordForm');
+    if (!form) return;
+
+    NEW_MODE_OPTIONAL_FIELD_NAMES.forEach(function (name) {
+      var selector = '[name="' + escapeSelector(name) + '"]';
+      $$(selector, form).forEach(function (field) {
+        field.required = false;
+        field.removeAttribute('required');
+        field.removeAttribute('aria-required');
+
+        var label = null;
+        if (field.id) {
+          label = $('label[for="' + escapeSelector(field.id) + '"]', form);
+        }
+        if (!label && field.closest) {
+          var group = field.closest('div');
+          if (group) label = $('label', group);
+        }
+        removeRequiredMark(label);
+      });
+    });
   }
 
   function showSuccess(message) {
@@ -191,10 +252,114 @@
     });
   }
 
+  function ensureNewTable() {
+    var table = $('#new-commissions-table');
+    if (table) return table;
+
+    table = document.createElement('table');
+    table.id = 'new-commissions-table';
+    table.className = 'border-collapse w-full hidden';
+    table.innerHTML = '' +
+      '<thead>' +
+        '<tr class="sticky top-50 bg-white">' +
+          '<th class="border border-gray-200 dark:border-gray-700 p-2 text-center text-gray-800 dark:text-gray-400">№</th>' +
+          '<th class="border border-gray-200 dark:border-gray-700 p-2 text-center text-gray-800 dark:text-gray-400">ИНН</th>' +
+          '<th class="border border-gray-200 dark:border-gray-700 p-2 text-center text-gray-800 dark:text-gray-400">Наименование</th>' +
+          '<th class="new-sum-header border border-gray-200 dark:border-gray-700 p-2 text-center text-gray-800 dark:text-gray-400" data-sum-index="1">Совокупная задолженность на дату (тыс. руб.)</th>' +
+          '<th class="new-sum-header border border-gray-200 dark:border-gray-700 p-2 text-center text-gray-800 dark:text-gray-400" data-sum-index="2">Совокупная задолженность на дату (тыс. руб.)</th>' +
+          '<th class="new-sum-header border border-gray-200 dark:border-gray-700 p-2 text-center text-gray-800 dark:text-gray-400" data-sum-index="3">Совокупная задолженность на дату (тыс. руб.)</th>' +
+          '<th class="new-sum-header border border-gray-200 dark:border-gray-700 p-2 text-center text-gray-800 dark:text-gray-400" data-sum-index="4">Совокупная задолженность на дату (тыс. руб.)</th>' +
+          '<th class="new-sum-header border border-gray-200 dark:border-gray-700 p-2 text-center text-gray-800 dark:text-gray-400" data-sum-index="5">Совокупная задолженность на дату (тыс. руб.)</th>' +
+          '<th class="new-sum-header border border-gray-200 dark:border-gray-700 p-2 text-center text-gray-800 dark:text-gray-400" data-sum-index="6">Совокупная задолженность на дату (тыс. руб.)</th>' +
+          '<th class="new-sum-header border border-gray-200 dark:border-gray-700 p-2 text-center text-gray-800 dark:text-gray-400" data-sum-index="7">Совокупная задолженность на дату (тыс. руб.)</th>' +
+          '<th class="border border-gray-200 dark:border-gray-700 p-2 text-center text-gray-800 dark:text-gray-400">Проведение комиссии</th>' +
+          '<th class="border border-gray-200 dark:border-gray-700 p-2 text-center text-gray-800 dark:text-gray-400">Результат взаимодействия с НП</th>' +
+          '<th class="border border-gray-200 dark:border-gray-700 p-2 text-center text-gray-800 dark:text-gray-400">Файл</th>' +
+        '</tr>' +
+      '</thead>' +
+      '<tbody></tbody>';
+
+    var searchTable = $('#table-search');
+    var oldTable = $('#table');
+    if (searchTable && searchTable.parentNode) {
+      searchTable.parentNode.insertBefore(table, searchTable.nextSibling);
+    } else if (oldTable && oldTable.parentNode) {
+      oldTable.parentNode.insertBefore(table, oldTable.nextSibling);
+    }
+
+    table.addEventListener('click', function (event) {
+      var button = event.target.closest('.new-commission-edit');
+      if (!button || state.mode !== 'new') return;
+      stopEvent(event);
+      loadPeriodDates()
+        .then(function () { return prepareFormForEdit(button.getAttribute('data-inn')); })
+        .then(function () { openModal(); })
+        .catch(function (error) { alert(error.message); });
+    }, true);
+
+    return table;
+  }
+
+  function newTableBody() {
+    var table = ensureNewTable();
+    return table ? table.querySelector('tbody') : null;
+  }
+
+  function hideOldTables() {
+    var oldTable = $('#table');
+    var oldSearch = $('#table-search');
+    var newTable = $('#new-commissions-table') || ensureNewTable();
+
+    if (oldTable) {
+      oldTable.classList.add('hidden');
+      oldTable.classList.remove('block');
+      oldTable.style.display = 'none';
+    }
+
+    if (oldSearch) {
+      oldSearch.classList.add('hidden');
+      oldSearch.style.display = 'none';
+    }
+
+    if (newTable) {
+      newTable.classList.remove('hidden');
+      newTable.style.display = '';
+    }
+  }
+
+  function installLayoutGuard() {
+    // В v5 намеренно не используем MutationObserver.
+    // В старом проекте таблицы активно меняют class/style, и наблюдатель может
+    // попасть в бесконечный цикл: старый JS показывает таблицу, новый JS прячет,
+    // изменение снова вызывает observer. Поэтому старые таблицы скрываем только
+    // в конкретных действиях нового режима.
+  }
+
+  function applyNewAddButtonStyle() {
+    var oldButton = $('#openAddRecordModal');
+    var newButton = $('#openNewRecordModal');
+
+    if (!newButton) {
+      newButton = document.createElement('button');
+      newButton.id = 'openNewRecordModal';
+      newButton.type = 'button';
+      newButton.innerHTML = '<span class="text-lg leading-none">+</span><span>Добавить запись</span>';
+      newButton.className = 'py-2 px-4 inline-flex justify-center items-center gap-2 rounded-md border font-medium bg-white text-gray-700 shadow-sm align-middle hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-white focus:ring-blue-600 transition-all text-sm';
+
+      if (oldButton && oldButton.parentNode) {
+        oldButton.parentNode.insertBefore(newButton, oldButton.nextSibling);
+      }
+    }
+
+    if (oldButton) oldButton.style.display = 'none';
+    if (newButton) newButton.classList.toggle('hidden', state.mode !== 'new');
+  }
+
   function clearTableWithMessage(message, error) {
-    var tbody = $('#table tbody');
+    var tbody = newTableBody();
     if (!tbody) return;
-    tbody.innerHTML = '<tr><td colspan="14" class="border border-gray-200 p-4 text-center ' + (error ? 'text-red-700' : 'text-gray-500') + '">' + escapeHtml(message) + '</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="13" class="border border-gray-200 p-4 text-center ' + (error ? 'text-red-700' : 'text-gray-500') + '">' + escapeHtml(message) + '</td></tr>';
+    hideOldTables();
   }
 
   function setMode(mode) {
@@ -207,30 +372,33 @@
     state.mode = 'new';
     state.offset = 0;
     state.search = '';
+    document.body.setAttribute('data-commission-mode', 'new');
     updateSwitcherButtons();
     toggleNewControls();
+    hideOldTables();
     clearTableWithMessage('Загружается новая таблица...');
 
-    loadPeriodDates()
-      .then(function () { return loadNewTable(true); })
-      .catch(function (error) { showPageError(error.message); });
+    window.setTimeout(function () {
+      loadNewTable(true).catch(function (error) { showPageError(error.message); });
+    }, 0);
   }
 
   function toggleNewControls() {
-    var addButton = $('#openAddRecordModal');
-    if (addButton) {
-      addButton.removeAttribute('style');
-      addButton.style.display = state.mode === 'new' ? '' : 'none';
-    }
+    applyNewAddButtonStyle();
 
     var moreButton = $('#moreFilter');
     if (moreButton) moreButton.classList.toggle('hidden', state.mode !== 'new');
 
-    var searchTable = $('#table-search');
-    if (searchTable) searchTable.classList.add('hidden');
-
-    var table = $('#table');
-    if (table) table.classList.remove('hidden');
+    if (state.mode === 'new') {
+      hideOldTables();
+    } else {
+      var newTable = $('#new-commissions-table');
+      if (newTable) newTable.classList.add('hidden');
+      var oldButton = $('#openAddRecordModal');
+      if (oldButton) oldButton.style.display = 'none';
+      var newButton = $('#openNewRecordModal');
+      if (newButton) newButton.classList.add('hidden');
+    }
   }
 
   function updateHiddenFormControls() {
@@ -241,11 +409,19 @@
   }
 
   function loadPeriodDates() {
-    return fetchJson(API_URL + '?' + apiParams({ task: 'period_dates' }).toString()).then(function (json) {
-      state.dates = json.data || [];
-      renderSaldoRows();
-      updateSaldoHeaders();
-    });
+    return fetchJson(API_URL + '?' + apiParams({ task: 'period_dates' }).toString(), null, 4000)
+      .then(function (json) {
+        state.dates = json.data || [];
+        renderSaldoRows();
+        updateSaldoHeaders();
+        return state.dates;
+      })
+      .catch(function () {
+        state.dates = [];
+        renderSaldoRows();
+        updateSaldoHeaders();
+        return state.dates;
+      });
   }
 
   function updateSaldoHeaders() {
@@ -261,6 +437,13 @@
           : 'Совокупная задолженность на дату (тыс. руб.)';
       });
     }
+
+    $$('.new-sum-header').forEach(function (header) {
+      var index = Number(header.getAttribute('data-sum-index')) || 0;
+      header.textContent = state.dates[index - 1]
+        ? 'Совокупная задолженность на ' + formatDate(state.dates[index - 1]) + ' (тыс. руб.)'
+        : 'Совокупная задолженность на дату (тыс. руб.)';
+    });
   }
 
   function renderSaldoRows(data) {
@@ -297,18 +480,39 @@
     }
   }
 
+
+  function updateDatesFromRows(rows) {
+    if (state.dates.length || !rows || !rows.length) return;
+    var dates = [];
+    for (var i = 1; i <= 7; i++) {
+      var found = '';
+      for (var j = 0; j < rows.length; j++) {
+        if (rows[j]['sum_date_' + i]) {
+          found = rows[j]['sum_date_' + i];
+          break;
+        }
+      }
+      dates.push(found);
+    }
+    state.dates = dates.filter(function (date) { return !!date; });
+    updateSaldoHeaders();
+  }
+
   function loadNewTable(reset) {
     if (reset) state.offset = 0;
+    hideOldTables();
     var params = apiParams({
       task: 'table',
       offset: String(state.offset),
       limit: String(state.limit),
       search: state.search
     });
-    return fetchJson(API_URL + '?' + params.toString()).then(function (json) {
+    return fetchJson(API_URL + '?' + params.toString(), null, 10000).then(function (json) {
       var rows = json.data || [];
+      updateDatesFromRows(rows);
       renderTable(rows, !reset);
       state.offset += rows.length;
+      hideOldTables();
 
       var moreButton = $('#moreFilter');
       if (moreButton) moreButton.classList.toggle('hidden', rows.length < state.limit);
@@ -316,7 +520,7 @@
   }
 
   function renderTable(rows, append) {
-    var tbody = $('#table tbody');
+    var tbody = newTableBody();
     if (!tbody) return;
     if (!append) tbody.innerHTML = '';
 
@@ -337,7 +541,6 @@
         '<td class="border border-gray-200 dark:border-gray-700 p-2 text-center">' + (start + index + 1) + '</td>' +
         '<td class="border border-gray-200 dark:border-gray-700 p-2 text-center"><button type="button" class="new-commission-edit text-blue-600 underline" data-inn="' + escapeHtml(row.inn) + '">' + escapeHtml(row.inn) + '</button></td>' +
         '<td class="border border-gray-200 dark:border-gray-700 p-2">' + escapeHtml(row.name || '') + '</td>' +
-        '<td class="border border-gray-200 dark:border-gray-700 p-2 text-center" style="display:none;">' + escapeHtml(row.kno || '') + '</td>' +
         saldos.join('') +
         '<td class="border border-gray-200 dark:border-gray-700 p-2">' + escapeHtml(text(row.com_events)) + '</td>' +
         '<td class="border border-gray-200 dark:border-gray-700 p-2">' + escapeHtml(text(row.events)) + '</td>' +
@@ -363,7 +566,7 @@
     var form = $('#addRecordForm');
     if (!form || $('#newProtocolFileBlock')) return;
 
-    var footer = $('#saveAddRecordButton') ? $('#saveAddRecordButton').closest('.flex.justify-end') : null;
+    var footer = $('#saveAddRecordButton') ? $('#saveAddRecordButton').closest('.flex.justify-end, .flex.justify-end.items-center, .flex.justify-end.items-center.gap-x-2') : null;
     var block = document.createElement('div');
     block.id = 'newProtocolFileBlock';
     block.className = 'border-t pt-4 dark:border-gray-700';
@@ -387,8 +590,38 @@
     var hint = document.createElement('div');
     hint.id = 'newAddRecordHint';
     hint.className = 'bg-gray-100 border border-gray-200 text-gray-800 text-sm rounded-md p-3';
-    hint.textContent = 'Новая таблица: запись создаётся и редактируется полностью здесь. Старые импортированные записи в эту таблицу не попадают.';
+    hint.textContent = 'Новая таблица: запись создаётся и редактируется полностью здесь. Регион проставляется автоматически по региону текущего пользователя; селектор региона в новой таблице не используется. Старые импортированные записи сюда не попадают.';
     success.parentNode.insertBefore(hint, success.nextSibling);
+  }
+
+  function compactModalLayout() {
+    var modal = $('#addRecordModal');
+    var form = $('#addRecordForm');
+    if (!modal || !form) return;
+    makeNewModeOptionalFields();
+
+    var inner = modal.firstElementChild;
+    if (inner) {
+      inner.className = 'hs-overlay-open:mt-7 hs-overlay-open:opacity-100 hs-overlay-open:duration-500 mt-0 opacity-0 ease-out transition-all lg:max-w-4xl lg:w-full m-3 lg:mx-auto';
+    }
+
+    var scrollBody = null;
+    $$('div', form).some(function (div) {
+      if ((div.className || '').indexOf('overflow-y-auto') !== -1) {
+        scrollBody = div;
+        return true;
+      }
+      return false;
+    });
+
+    if (scrollBody) {
+      scrollBody.className = 'p-4 space-y-4 max-h-screen overflow-y-auto';
+      Array.prototype.slice.call(scrollBody.children).forEach(function (child) {
+        if (!child.id || ['addRecordError', 'addRecordSuccess', 'newAddRecordHint'].indexOf(child.id) === -1) {
+          child.classList.add('border', 'border-gray-200', 'rounded-lg', 'p-4', 'bg-white');
+        }
+      });
+    }
   }
 
   function renderFiles(files) {
@@ -412,12 +645,14 @@
     var form = $('#addRecordForm');
     if (!form) return;
     form.reset();
+    makeNewModeOptionalFields();
     form.dataset.mode = 'create';
     form.dataset.originalInn = '';
     updateHiddenFormControls();
     renderSaldoRows();
     renderFiles([]);
     hideError();
+    compactModalLayout();
     var title = $('#addRecordModal h3');
     if (title) title.textContent = 'Добавление записи в новую таблицу';
     var saveText = $('#saveAddRecordText');
@@ -428,9 +663,10 @@
     var form = $('#addRecordForm');
     if (!form) return Promise.resolve();
     form.reset();
+    makeNewModeOptionalFields();
     hideError();
     var params = apiParams({ task: 'getinfo', inn: inn });
-    return fetchJson(API_URL + '?' + params.toString()).then(function (json) {
+    return fetchJson(API_URL + '?' + params.toString(), null, 10000).then(function (json) {
       var data = json.data;
       form.dataset.mode = 'update';
       form.dataset.originalInn = data.inn || inn;
@@ -463,6 +699,7 @@
 
       renderSaldoRows(data);
       renderFiles(data.files || []);
+      compactModalLayout();
 
       var title = $('#addRecordModal h3');
       if (title) title.textContent = 'Редактирование записи ' + (data.inn || inn);
@@ -475,8 +712,11 @@
     var modal = $('#addRecordModal');
     if (!modal) return;
 
+    compactModalLayout();
+
     if (window.HSOverlay && typeof window.HSOverlay.open === 'function') {
       window.HSOverlay.open(modal);
+      setTimeout(compactModalLayout, 0);
       return;
     }
 
@@ -512,6 +752,8 @@
     var spinner = $('#saveAddRecordSpinner');
     if (!form) return;
 
+    makeNewModeOptionalFields();
+
     if (typeof form.checkValidity === 'function' && !form.checkValidity()) {
       showError('Заполните обязательные поля. Браузер подсветит первое незаполненное поле.');
       if (typeof form.reportValidity === 'function') form.reportValidity();
@@ -523,7 +765,7 @@
     formData.set('task', form.dataset.mode === 'update' ? 'update' : 'create');
     formData.set('period', currentPeriod());
     formData.set('user', currentUserKey());
-    if (currentRegion()) formData.set('region', currentRegion());
+    // region намеренно не отправляем: API привязывает запись к users.region текущего пользователя.
     if (form.dataset.originalInn) formData.set('original_inn', form.dataset.originalInn);
 
     if (button) button.disabled = true;
@@ -544,19 +786,37 @@
       });
   }
 
+  function openCreateModal(event) {
+    if (state.mode !== 'new') return;
+    stopEvent(event);
+    loadPeriodDates()
+      .then(function () {
+        prepareFormForCreate();
+        openModal();
+      })
+      .catch(function (error) { showError(error.message); });
+  }
+
+  function runSearch(event) {
+    if (state.mode !== 'new') return;
+    stopEvent(event);
+    state.search = $('#searchInput') ? $('#searchInput').value.trim() : '';
+    hideOldTables();
+    clearTableWithMessage('Загружается новая таблица...');
+    loadNewTable(true).catch(function (error) { showPageError(error.message); });
+    var reset = $('#resetButton');
+    if (reset) reset.style.display = state.search ? '' : 'none';
+  }
+
   function interceptExistingControls() {
-    var addButton = $('#openAddRecordModal');
-    if (addButton) {
-      addButton.addEventListener('click', function (event) {
-        if (state.mode !== 'new') return;
-        stopEvent(event);
-        loadPeriodDates()
-          .then(function () {
-            prepareFormForCreate();
-            openModal();
-          })
-          .catch(function (error) { showError(error.message); });
-      }, true);
+    var oldAddButton = $('#openAddRecordModal');
+    if (oldAddButton) {
+      oldAddButton.addEventListener('click', openCreateModal, true);
+    }
+
+    var newAddButton = $('#openNewRecordModal');
+    if (newAddButton) {
+      newAddButton.addEventListener('click', openCreateModal, true);
     }
 
     var saveButton = $('#saveAddRecordButton');
@@ -564,6 +824,7 @@
       saveButton.addEventListener('click', function (event) {
         if (state.mode !== 'new') return;
         var form = $('#addRecordForm');
+        makeNewModeOptionalFields();
         if (form && typeof form.checkValidity === 'function' && !form.checkValidity()) {
           showError('Заполните обязательные поля. Браузер подсветит первое незаполненное поле.');
         }
@@ -583,38 +844,16 @@
       }, true);
     });
 
-    var table = $('#table');
-    if (table) {
-      table.addEventListener('click', function (event) {
-        var button = event.target.closest('.new-commission-edit');
-        if (!button || state.mode !== 'new') return;
-        stopEvent(event);
-        loadPeriodDates()
-          .then(function () { return prepareFormForEdit(button.getAttribute('data-inn')); })
-          .then(function () { openModal(); })
-          .catch(function (error) { alert(error.message); });
-      }, true);
-    }
-
     var searchButton = $('#searchButton');
     if (searchButton) {
-      searchButton.addEventListener('click', function (event) {
-        if (state.mode !== 'new') return;
-        stopEvent(event);
-        state.search = $('#searchInput') ? $('#searchInput').value.trim() : '';
-        loadNewTable(true).catch(function (error) { showPageError(error.message); });
-        var reset = $('#resetButton');
-        if (reset) reset.style.display = state.search ? '' : 'none';
-      }, true);
+      searchButton.addEventListener('click', runSearch, true);
     }
 
     var searchInput = $('#searchInput');
     if (searchInput) {
       searchInput.addEventListener('keydown', function (event) {
         if (state.mode !== 'new' || event.key !== 'Enter') return;
-        stopEvent(event);
-        state.search = searchInput.value.trim();
-        loadNewTable(true).catch(function (error) { showPageError(error.message); });
+        runSearch(event);
       }, true);
     }
 
@@ -626,6 +865,8 @@
         state.search = '';
         if ($('#searchInput')) $('#searchInput').value = '';
         resetButton.style.display = 'none';
+        hideOldTables();
+        clearTableWithMessage('Загружается новая таблица...');
         loadNewTable(true).catch(function (error) { showPageError(error.message); });
       }, true);
     }
@@ -645,10 +886,9 @@
         if (state.mode !== 'new') return;
         stopEvent(event);
         state.offset = 0;
+        hideOldTables();
         clearTableWithMessage('Загружается новая таблица...');
-        loadPeriodDates()
-          .then(function () { return loadNewTable(true); })
-          .catch(function (error) { showPageError(error.message); });
+        loadNewTable(true).catch(function (error) { showPageError(error.message); });
       }, true);
     }
 
@@ -658,6 +898,7 @@
         if (state.mode !== 'new') return;
         stopEvent(event);
         state.offset = 0;
+        hideOldTables();
         clearTableWithMessage('Загружается новая таблица...');
         loadNewTable(true).catch(function (error) { showPageError(error.message); });
       }, true);
@@ -666,10 +907,15 @@
 
   function init() {
     if (!$('#table') || !$('#addRecordForm')) return;
+    ensureNewTable();
     insertModeSwitcher();
+    applyNewAddButtonStyle();
     injectProtocolFileBlock();
     injectFormHint();
+    compactModalLayout();
+    makeNewModeOptionalFields();
     interceptExistingControls();
+    installLayoutGuard();
     updateSwitcherButtons();
     toggleNewControls();
   }
